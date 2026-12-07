@@ -1,0 +1,20 @@
+import chromium from "@sparticuz/chromium"; import puppeteer from "puppeteer-core";
+const b = await puppeteer.launch({ executablePath: await chromium.executablePath(), args: [...chromium.args, "--no-sandbox"], headless: "shell", defaultViewport: { width: 1440, height: 1000 } });
+const page = await b.newPage(); const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await page.goto("http://localhost:5173", { waitUntil: "networkidle0" });
+await page.evaluate(() => localStorage.setItem("cbg-advanced", "true")); await page.reload({ waitUntil: "networkidle0" });
+await page.type('textarea[aria-label="Code to scan"]', "import hashlib\nhashlib.sha256(b'x')\n");
+for (const bt of await page.$$("button")) if ((await bt.evaluate((e) => e.textContent)) === "Scan now") { await bt.click(); break; }
+await page.waitForSelector(".hero h1"); await sleep(500);
+console.log("rows:", await page.$$eval("tbody tr", (r) => r.map((x) => x.innerText.replace(/\s+/g, " ").slice(0, 60))));
+await page.focus("tbody tr");
+console.log("active:", await page.evaluate(() => document.activeElement.tagName + " tabindex=" + document.activeElement.getAttribute("tabindex")));
+await page.evaluate(() => { window.__k = []; document.addEventListener("keydown", (e) => window.__k.push(e.key + "@" + e.target.tagName), true); });
+await page.keyboard.press("Enter"); await sleep(400);
+console.log("keydowns seen:", await page.evaluate(() => window.__k));
+console.log("synthetic:", await page.evaluate(() => { document.querySelector("tbody tr").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); return !!document.querySelector('[role="dialog"]'); }));
+await sleep(300); console.log("dialog after synthetic:", !!(await page.$('[role="dialog"]')));
+console.log("dialog:", !!(await page.$('[role="dialog"]')));
+await page.keyboard.press("Escape"); await sleep(200);
+await page.keyboard.press("Tab"); console.log("after Tab active:", await page.evaluate(() => document.activeElement.tagName));
+await b.close();

@@ -1,0 +1,5 @@
+* @platform-team
+/payments-service/ @payments-team
+/auth-service/ @identity-team
+/gateway/ @edge-team
+/legacy-core/ @mainframe-team

@@ -1,0 +1,16 @@
+name: CryptoBOM Policy Gate
+on:
+  pull_request:
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements.txt
+      - name: Fail on newly introduced deprecated cryptography
+        run: python backend/gate.py --base origin/${{ github.base_ref }} --fail-on CRITICAL

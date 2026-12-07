@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: cryptobom-guard
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: CRYPTOBOM_DB
+        value: /tmp/cryptobom.db
