@@ -8,4 +8,8 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: CRYPTOBOM_DB
-        value: /tmp/cryptobom.db
+        value: /var/lib/cryptobom/cryptobom.db
+    disk:
+      name: cryptobom-data
+      mountPath: /var/lib/cryptobom
+      sizeGB: 1

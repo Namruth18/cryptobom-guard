@@ -537,6 +537,9 @@ All settings are optional environment variables read by the backend.
 | `CRYPTOBOM_MAX_FILE_MB` | `128` | skip single files larger than this |
 | `CRYPTOBOM_MAX_EXPANDED_MB` | `2048` | stop expanding archives after this many MB in total |
 | `CRYPTOBOM_GITHUB_API` | `https://api.github.com` | GitHub API base (for GitHub Enterprise or testing) |
+| `CRYPTOBOM_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | comma-separated browser origins allowed to call the API |
+| `CRYPTOBOM_API_KEY` | unset | if set, mutation API requests require the matching `X-API-Key` header |
+| `CRYPTOBOM_RATE_LIMIT` | `0` | optional maximum mutation requests per client per 60-second window; `0` disables limiting |
 
 Frontend: `CRYPTOBOM_API` sets the backend address used by the Vite dev proxy (default `http://127.0.0.1:8765`).
 
@@ -584,7 +587,7 @@ Drives the real UI in headless Chrome against the real backend: Simple and Advan
 - **Archive handling is defensive:** path-traversal entries are skipped, nesting depth and total expanded size are limited.
 - **Repository URLs** must be plain `https` git URLs; commands run without a shell.
 - **CSV export** neutralises spreadsheet formula injection.
-- **Hosting for others:** set `CRYPTOBOM_BLOCK_PRIVATE=1`, put the API behind authentication (the app has no user accounts), and restrict network access. The server is designed for local or trusted-network use.
+- **Hosting for others:** set `CRYPTOBOM_BLOCK_PRIVATE=1`, `CRYPTOBOM_API_KEY` and `CRYPTOBOM_RATE_LIMIT`, configure `CRYPTOBOM_CORS_ORIGINS`, restrict network access, and serve the API over HTTPS. The server has no user accounts or multi-tenancy.
 
 ---
 
@@ -662,7 +665,7 @@ git push -u origin main
 
 The included `.gitignore` already excludes `node_modules`, `dist`, virtual environments, caches and the history database (`backend/data`). Before publishing:
 
-1. **Choose a license** and add a `LICENSE` file (see section 26).
+1. The project is MIT licensed; keep the `LICENSE` file when redistributing.
 2. Check that no tokens or private keys are in your files. The scanner will flag committed private keys, but it cannot recall a leaked secret.
 3. Keep `.github/workflows/cryptobom-gate.yml` and `backend/` together if you want the CI gate to run in the repository.
 4. After pushing, open a test pull request that adds `hashlib.md5(...)` to a Python file and confirm the **CryptoBOM Policy Gate** check fails, then passes once you switch to `sha256`.
@@ -710,7 +713,7 @@ Ideas for future work:
 
 ## 26. License
 
-No license file is included yet. Add one before sharing or accepting contributions (for example the MIT License) by creating a `LICENSE` file in the repository root and naming it here.
+CryptoBOM-Guard is licensed under the MIT License. See [LICENSE](LICENSE).
 
 ---
 

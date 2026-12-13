@@ -1,11 +1,14 @@
 """CryptoBOM-Guard FastAPI server.  Run: uvicorn main:app --port 8000"""
 import datetime as dt, json, os, uuid
+import threading
+import time
 from collections import OrderedDict
 from typing import List, Optional
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import Request
 from pydantic import BaseModel, Field
 from scanner_engine import perform_scan
 from rules import mark_tier0, summarize, gate_evaluate
@@ -14,8 +17,35 @@ import history
 from remediator import remediate, create_github_pr, create_gitlab_mr
 
 app = FastAPI(title="CryptoBOM-Guard", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+cors_origins = [x.strip() for x in os.environ.get("CRYPTOBOM_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if x.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=cors_origins,
                    allow_methods=["*"], allow_headers=["*"])
+
+_RATE_WINDOW = 60
+_RATE_LIMIT = max(0, int(os.environ.get("CRYPTOBOM_RATE_LIMIT", "0") or 0))
+_RATE_BUCKETS = {}
+_RATE_LOCK = threading.Lock()
+_API_KEY = os.environ.get("CRYPTOBOM_API_KEY", "").strip()
+
+
+@app.middleware("http")
+async def protect_mutations(request: Request, call_next):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+        if _API_KEY and request.headers.get("x-api-key") != _API_KEY:
+            return JSONResponse(status_code=401, content={"detail": "missing or invalid X-API-Key"})
+        if _RATE_LIMIT:
+            now = time.monotonic()
+            key = request.client.host if request.client else "unknown"
+            with _RATE_LOCK:
+                bucket = _RATE_BUCKETS.setdefault(key, [])
+                bucket[:] = [stamp for stamp in bucket if now - stamp < _RATE_WINDOW]
+                if len(bucket) >= _RATE_LIMIT:
+                    return JSONResponse(status_code=429, content={"detail": "rate limit exceeded; try again later"})
+                bucket.append(now)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 SCANS: "OrderedDict[str, dict]" = OrderedDict()
 GATE_YAML = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "cryptobom-gate.yml")
 

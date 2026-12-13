@@ -106,7 +106,7 @@ def _fix_protocols(line):
     new = re.sub(r"\b(?:SSLv2|SSLv3|TLSv1\.1|TLSv1(?!\.\d))\b[ \t]*", "", line)
     if new == line: return None
     if not re.search(r"TLSv1\.[23]", new):                       # never leave a protocol list empty
-        new = re.sub(r"(ssl_protocols|SSLProtocol|ssl-protocols)([ \t:=]*)", lambda m: m.group(1) + (m.group(2) or " ") + "TLSv1.2 TLSv1.3 ", new, 1) if re.search(r"ssl_protocols|ssl-protocols|SSLProtocol", new) else new
+        new = re.sub(r"(ssl_protocols|SSLProtocol|ssl-protocols)([ \t:=]*)", lambda m: m.group(1) + (m.group(2) or " ") + "TLSv1.2 TLSv1.3 ", new, count=1) if re.search(r"ssl_protocols|ssl-protocols|SSLProtocol", new) else new
     return re.sub(r"[ \t]+;", ";", new).rstrip() if new.strip() else None
 
 
