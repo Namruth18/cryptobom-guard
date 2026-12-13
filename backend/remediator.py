@@ -173,15 +173,16 @@ def build_patches(findings, fetch):
         if text is None:
             if any(_fixable_hint(f) for f in fs): skipped.append({"location": loc, "reason": "file not found in the repository"})
             continue
-        lines = text.split("\n")
+        original_lines = text.split("\n")
+        lines = original_lines.copy()
         done = set()
         for f in sorted(fs, key=lambda x: x["line"]):
             ev = f["evidence"].strip()[:100]
-            if f["line"] > len(lines) or ev not in "\n".join(lines[max(0, f["line"] - 1): f["line"] + 1]):
+            if f["line"] > len(original_lines) or ev not in "\n".join(original_lines[max(0, f["line"] - 1): f["line"] + 1]):
                 skipped.append({"location": f"{path}:{f['line']}", "reason": "repository file differs from the scanned version"}); continue
             fx = fix_for(path, lines, f)
-            if not fx or fx["index"] in done: continue
-            lines[fx["index"]] = fx["after"]; done.add(fx["index"])
+            if not fx or (fx["index"], fx["rule"]) in done: continue
+            lines[fx["index"]] = fx["after"]; done.add((fx["index"], fx["rule"]))
             applied.append({"path": path, "line": fx["index"] + 1, "algorithm": f["algorithm"], "rule": fx["rule"], "before": fx["before"].strip(), "after": fx["after"].strip(), "note": fx["note"]})
         if done: changes[path] = "\n".join(lines)
     return changes, applied, skipped

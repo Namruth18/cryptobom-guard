@@ -16,6 +16,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust Tree-sitter scanner
+        run: cargo build --release --locked --manifest-path backend/rust-scanner/Cargo.toml
       - run: python -m pip install --upgrade pip
       - run: pip install -r backend/requirements.txt
       - name: Run backend tests
@@ -36,3 +39,5 @@ jobs:
       - name: Run browser end-to-end tests
         run: npm test
         working-directory: e2e
+      - name: Build deployment image
+        run: docker build -t cryptobom-guard:test .

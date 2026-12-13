@@ -212,7 +212,7 @@ def algos_from_identifier(text):
 KEYSIZE_RE = [
     re.compile(r"key_?size\s*[=:]\s*(\d{3,5})", re.I),
     re.compile(r"initialize\(\s*(\d{3,5})"),
-    re.compile(r"\.generate\(\s*(\d{3,5})"),
+    re.compile(r"(?:\.|::)generate\(\s*(\d{3,5})"),
     re.compile(r"GenerateKey\([^,()]+(?:\([^)]*\))?\s*,\s*(\d{3,5})"),
     re.compile(r"RSA_generate_key(?:_ex)?\([^,]*,\s*(\d{3,5})"),
     re.compile(r"RSA_(?:size|bits)\s*=\s*(\d{3,5})"),

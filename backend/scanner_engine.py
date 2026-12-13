@@ -2,6 +2,7 @@
 archives / Docker images and live TLS endpoints."""
 import ast, fnmatch, concurrent.futures as cf, datetime as dt, importlib, io, ipaddress, json, os, re, shutil
 import socket, ssl, subprocess, tarfile, tempfile, warnings, zipfile
+import threading
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed25519, ed448, rsa, x25519, dh
@@ -15,7 +16,8 @@ SKIP_SUFFIXES = (".d.ts", ".min.js", ".map", ".lock", "package-lock.json", "yarn
 PCAP_EXT = {".pcap", ".pcapng", ".cap"}
 TS_LANG = {".java": "java", ".go": "go", ".c": "cpp", ".h": "cpp", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp",
            ".hpp": "cpp", ".hh": "cpp"}
-LEX_EXT = {".js", ".ts", ".jsx", ".tsx", ".cs", ".rb", ".php", ".kt", ".rs", ".swift", ".scala", ".m", ".mm"}
+RUST_AST_LANG = {".py": "python", **TS_LANG, ".rs": "rust"}
+LEX_EXT = {".js", ".ts", ".jsx", ".tsx", ".cs", ".rb", ".php", ".kt", ".swift", ".scala", ".m", ".mm"}
 CONFIG_EXT = {".conf", ".cnf", ".cfg", ".ini", ".properties", ".yml", ".yaml", ".toml", ".sh", ".env", ".tf"}
 PEM_EXT = {".pem", ".crt", ".cer", ".key", ".pub", ".csr"}
 ARCHIVE_EXT = {".zip", ".jar", ".war", ".whl", ".tar", ".tgz", ".gz", ".tar.gz"}
@@ -56,6 +58,99 @@ class ScanCtx:
 
 # ------------------------------------------------------------------ source
 _TS = {}
+_RUST_SCANNER_LOCK = threading.Lock()
+_RUST_SCANNER_PROCESS = None
+
+
+def _rust_scanner_command():
+    configured = os.environ.get("CRYPTOBOM_RUST_SCANNER")
+    if configured:
+        return [configured]
+    crate = os.path.join(os.path.dirname(__file__), "rust-scanner")
+    binary = "cryptobom-rust-scanner.exe" if os.name == "nt" else "cryptobom-rust-scanner"
+    for profile in ("release", "debug"):
+        candidate = os.path.join(crate, "target", profile, binary)
+        if os.path.isfile(candidate):
+            return [candidate]
+    cargo = shutil.which("cargo")
+    if cargo:
+        return [cargo, "run", "--quiet", "--release", "--manifest-path", os.path.join(crate, "Cargo.toml"), "--"]
+    return None
+
+
+def _rust_scanner_stop():
+    global _RUST_SCANNER_PROCESS
+    with _RUST_SCANNER_LOCK:
+        process, _RUST_SCANNER_PROCESS = _RUST_SCANNER_PROCESS, None
+        if process and process.poll() is None:
+            process.stdin.close()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+import atexit
+atexit.register(_rust_scanner_stop)
+
+
+def _rust_ast_matches(language, text):
+    global _RUST_SCANNER_PROCESS
+    with _RUST_SCANNER_LOCK:
+        if _RUST_SCANNER_PROCESS is None or _RUST_SCANNER_PROCESS.poll() is not None:
+            command = _rust_scanner_command()
+            if command is None:
+                raise RuntimeError("Rust scanner is not built and cargo is unavailable")
+            _RUST_SCANNER_PROCESS = subprocess.Popen(
+                command, cwd=os.path.join(os.path.dirname(__file__), "rust-scanner"),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", bufsize=1,
+            )
+        process = _RUST_SCANNER_PROCESS
+        process.stdin.write(json.dumps({"language": language, "source": text}) + "\n")
+        process.stdin.flush()
+        line = process.stdout.readline()
+        if not line:
+            error = process.stderr.readline().strip() if process.stderr else ""
+            _RUST_SCANNER_PROCESS = None
+            raise RuntimeError(error or "Rust scanner exited without a response")
+        response = json.loads(line)
+        if response.get("error"):
+            raise RuntimeError(response["error"])
+        return response["matches"]
+
+
+def _string_content(raw):
+    text = raw.strip()
+    start = next((i for i, char in enumerate(text) if char in ("'", '"', "`")), None)
+    if start is None:
+        return text
+    quote = text[start]
+    delimiter = quote * 3 if text.startswith(quote * 3, start) else quote
+    if len(text) >= start + len(delimiter) * 2 and text.endswith(delimiter):
+        return text[start + len(delimiter):-len(delimiter)]
+    return text
+
+
+def _scan_rust_ast(ctx, path, data, language):
+    text = data.decode("utf-8", "replace")
+    try:
+        matches = _rust_ast_matches(language, text)
+    except (OSError, RuntimeError, json.JSONDecodeError) as e:
+        ctx.warnings.append(f"{path}: Rust Tree-sitter scanner unavailable ({e}); using legacy parser")
+        if language == "python":
+            return _scan_python(ctx, path, text)
+        if language in ("java", "go", "cpp"):
+            return _scan_treesitter(ctx, path, data, language)
+        return _scan_lexical(ctx, path, text)
+    lines = text.splitlines()
+    for match in matches:
+        line = match["line"]
+        value = _string_content(match["text"]) if match["is_string"] else match["text"]
+        algorithms = string_algos(value) if match["is_string"] else algos_from_identifier(value)
+        for algo in algorithms:
+            _emit(ctx, "source", path, algo, line, lines, value)
 
 
 def _ts_parser(lang):
@@ -413,8 +508,8 @@ def scan_bytes(ctx, path, data, depth=0):
     if ext in PCAP_EXT or data[:4] in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x0a\x0d\x0d\x0a"):
         import sniffer
         sniffer.analyze_pcap_bytes(ctx, path, data); return
-    if ext == ".py": _scan_python(ctx, path, data.decode("utf-8", "replace")); return
-    if ext in TS_LANG: _scan_treesitter(ctx, path, data, TS_LANG[ext]); return
+    if ext in RUST_AST_LANG:
+        _scan_rust_ast(ctx, path, data, RUST_AST_LANG[ext]); return
     if ext in LEX_EXT: _scan_lexical(ctx, path, data.decode("utf-8", "replace")); return
     binary = _is_binary(data)
     if not binary:

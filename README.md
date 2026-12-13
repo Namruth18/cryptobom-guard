@@ -52,7 +52,7 @@ CryptoBOM-Guard answers that question automatically and tells you what to replac
 
 | Capability | Details |
 |---|---|
-| **Source scanner** | Python (built-in `ast`), Java, Go, C and C++ (tree-sitter syntax trees); JavaScript, TypeScript, C#, Ruby, PHP, Kotlin, Rust, Swift, Scala (lexical matching). Reads algorithm names, library calls, key sizes and line numbers. Comments are ignored. |
+| **Source scanner** | A Rust Tree-sitter engine parses Python, Java, Go, C, C++, and Rust. JavaScript, TypeScript, C#, Ruby, PHP, Kotlin, Swift, and Scala use lexical matching. Reads algorithm names, library calls, key sizes and line numbers; comments are ignored in parsed languages. |
 | **Config and key scanner** | nginx, Apache, Dockerfiles and similar (`.conf .cnf .cfg .ini .properties .yml .yaml .toml .sh .env .tf`), PEM and DER certificates, committed private keys, dependency manifests (`requirements.txt`, `go.mod`, `pom.xml`, `package.json` and more). |
 | **Binary scanner** | Known constants (AES S-box, SHA-1/256/512, MD5, DES, Blowfish tables), DER-encoded OIDs, OpenSSL and library symbol names, Java `.class` constants, embedded OpenSSL versions (flags end-of-life builds). Opens `.zip .jar .war .whl .tar .tgz` and Docker image tars (nested layers). |
 | **Live TLS scanner** | Real handshakes: negotiated version, cipher and key-exchange group, certificate chain, trust status, plus probes for legacy protocol versions (TLS 1.0/1.1) and weak ciphers (RC4, 3DES, DES, EXPORT, NULL). Detects hybrid post-quantum key exchange when OpenSSL 3.5+ is installed. |
@@ -149,6 +149,7 @@ CryptoBOM-Guard-Web/
 │   ├── exporters.py                       CSV and SARIF
 │   ├── system_check.py                    "what works on this machine" diagnostics
 │   ├── gate.py                            CI gate command-line tool
+│   ├── rust-scanner/                      Rust Tree-sitter source scanner (Python, Java, Go, C/C++, Rust)
 │   ├── audit.py                           detection audit against a mock multi-service repo
 │   ├── audit_fixture/                     the mock repo with hidden weak ciphers and safe decoys
 │   ├── tests/                             pytest suite
@@ -174,6 +175,7 @@ CryptoBOM-Guard-Web/
 | Tool | Version | Needed for |
 |---|---|---|
 | Python | 3.10 or newer (tested on 3.12) | backend |
+| Rust | 1.90 or newer | Tree-sitter source scanner |
 | Node.js | 18 or newer (tested on 22) | frontend |
 | git | any | repository scanning, CI gate |
 | OpenSSL | 3.5 or newer (optional) | definitive hybrid post-quantum detection on live hosts |
@@ -201,6 +203,7 @@ cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+cargo build --release --locked --manifest-path rust-scanner/Cargo.toml
 uvicorn main:app --host 127.0.0.1 --port 8765
 ```
 
@@ -214,6 +217,7 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cargo build --release --locked --manifest-path rust-scanner/Cargo.toml
 uvicorn main:app --host 127.0.0.1 --port 8765
 ```
 
@@ -593,7 +597,7 @@ Drives the real UI in headless Chrome against the real backend: Simple and Advan
 
 ## 20. Known limitations
 
-- **Python, not Rust/Go.** The scanner and sniffer are written in Python. The original brief named Rust and Go; the architecture and algorithms are the same, but the language differs.
+- **Language coverage varies.** Rust Tree-sitter parses Python, Java, Go, C, C++ and Rust source. JavaScript, TypeScript, C#, Ruby, PHP, Kotlin, Swift and Scala use lexical matching. The packet sniffer remains Python/Scapy rather than Go/libpcap.
 - **Live packet capture** needs Npcap or libpcap and administrator rights. It was not run for real in development; `.pcap` file analysis is fully tested.
 - **Hybrid post-quantum detection on live hosts** needs an OpenSSL 3.5+ command-line tool on the machine running the server. Otherwise it is reported as *Unknown*. Passive capture does not have this limit.
 - **Binary scanning** matches known constants, OIDs and symbol names. Obfuscated, heavily customised or hardware crypto can be missed. It does not parse the internal structure of ELF/PE files.
@@ -634,7 +638,7 @@ The project follows the *CryptoBOM-Guard* brief (post-quantum readiness and cryp
 
 | Brief item | Status |
 |---|---|
-| Multi-layer crypto scanner: source ASTs (Python, Java, Go, C++) | Done (Python `ast`; tree-sitter for Java, Go, C/C++) |
+| Multi-layer crypto scanner: source ASTs (Python, Java, Go, C++) | Done (Rust Tree-sitter parser for Python, Java, Go, C/C++ and Rust) |
 | Compiled binaries and container image layers | Done (constants, OIDs, symbols; Docker tars with nested layers) |
 | Passive TLS fingerprinter | Done for `.pcap` files and live capture; live capture needs Npcap/libpcap and admin rights |
 | Cipher suites, key lengths, certificate chains | Done (active handshakes and passive parsing) |
@@ -647,7 +651,8 @@ The project follows the *CryptoBOM-Guard* brief (post-quantum readiness and cryp
 | Discovery audit with full detection on a mock repo | Done: `audit.py`, 39/39 on the fixture |
 | Per-asset owners in the CBOM | Done (rules, CODEOWNERS, default owner) |
 | Kubernetes clusters | Done through kubectl (read-only) |
-| Rust and Go implementation | **Not done**: implemented in Python |
+| Rust Tree-sitter source scanner | Done for Python, Java, Go, C/C++ and Rust; other listed languages use lexical matching |
+| Go/libpcap passive TLS sniffer | **Not done**: implemented in Python/Scapy |
 
 ---
 
@@ -676,7 +681,7 @@ The included `.gitignore` already excludes `node_modules`, `dist`, virtual envir
 
 Ideas for future work:
 
-- Rust or Go port of the scanner and sniffer core.
+- Go/libpcap port of the passive TLS sniffer.
 - Verification on a real GitLab server, a real cluster and live packet capture.
 - Scheduled scans and trend alerts.
 - User accounts and multi-tenant history.

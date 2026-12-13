@@ -20,9 +20,12 @@ def checks():
     out = []
     add = lambda id, label, ok, detail, needed_for="": out.append({"id": id, "label": label, "ok": bool(ok), "detail": detail, "needed_for": needed_for})
     add("python", "Python", True, sys.version.split()[0])
-    from scanner_engine import _ts_parser
-    langs = {l: _ts_parser(l) is not None for l in ("java", "go", "cpp")}
-    add("tree-sitter", "Syntax-tree parsers (Java, Go, C/C++)", all(langs.values()), ", ".join(f"{k}:{'ok' if v else 'missing'}" for k, v in langs.items()), "source scanning")
+    from scanner_engine import _rust_ast_matches
+    try:
+        _rust_ast_matches("python", 'import hashlib\nhashlib.md5(b"x")')
+        add("tree-sitter-rust", "Rust Tree-sitter parser (Python, Java, Go, C/C++, Rust)", True, "parser built and responding", "source scanning")
+    except (OSError, RuntimeError, ValueError) as e:
+        add("tree-sitter-rust", "Rust Tree-sitter parser (Python, Java, Go, C/C++, Rust)", False, str(e)[:80], "source scanning")
     try:
         import cyclonedx.validation.json  # noqa
         add("cyclonedx", "CycloneDX 1.6 schema validator", True, "bundled schemas", "CBOM validation")

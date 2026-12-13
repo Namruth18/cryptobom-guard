@@ -40,7 +40,7 @@ def test_exports_csv_sarif():
 
 def test_system_status():
     chk = {x["id"]: x for x in c.get("/api/system").json()}
-    assert chk["tree-sitter"]["ok"] and chk["cyclonedx"]["ok"] and chk["scapy"]["ok"] and chk["history"]["ok"] and chk["git"]["ok"]
+    assert chk["tree-sitter-rust"]["ok"] and chk["cyclonedx"]["ok"] and chk["scapy"]["ok"] and chk["history"]["ok"] and chk["git"]["ok"]
     assert "capture" in chk and "openssl" in chk and all("detail" in v for v in chk.values())
 
 

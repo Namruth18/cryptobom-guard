@@ -32,6 +32,21 @@ good = hashlib.sha256(b"y")
     assert any(f["base_algorithm"] == "ECC" and f["key_size"] == 256 for f in fs)
 
 
+def test_rust_source_tree_sitter():
+    fs, ctx = scan("crypto.rs", '''use openssl::rsa::Rsa;
+fn crypto() {
+    let cipher = "DES/ECB/PKCS5Padding";
+    let digest = "SHA1withRSA";
+    let _key = Rsa::generate(1024);
+    // MD5 in a comment must not be reported
+}
+''')
+    a = algos(fs)
+    assert {"DES", "AES-ECB", "SHA-1", "RSA-1024"} <= a
+    assert not any(f["algorithm"] == "MD5" for f in fs)
+    assert not any("Rust Tree-sitter scanner unavailable" in warning for warning in ctx.warnings)
+
+
 def test_java():
     fs, _ = scan("L.java", '''class L { void f() throws Exception {
  MessageDigest.getInstance("MD5");
