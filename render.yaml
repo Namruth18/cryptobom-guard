@@ -3,13 +3,11 @@ services:
     name: cryptobom-guard
     runtime: docker
     plan: free
+    branch: main
+    autoDeployTrigger: commit
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /api/health
     envVars:
       - key: CRYPTOBOM_DB
-        value: /var/lib/cryptobom/cryptobom.db
-    disk:
-      name: cryptobom-data
-      mountPath: /var/lib/cryptobom
-      sizeGB: 1
+        value: /tmp/cryptobom.db
