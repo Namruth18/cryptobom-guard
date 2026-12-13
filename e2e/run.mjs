@@ -70,7 +70,7 @@ await step("detail drawer opens from a row and closes with Escape", async () => 
 await step("Advanced: reveals all options; System status runs real checks", async () => {
   await tab("Scan"); await clickText(".mode button", "Advanced");
   await waitText("Advanced options"); await clickText("summary", "What works on this computer");
-  await waitText("Syntax-tree parsers");
+  await waitText("Rust Tree-sitter parser");
   ok((await count(".sys .dot.ok")) >= 4, "at least 4 capabilities should be ready");
   await shot("03-launchpad-advanced");
 });
