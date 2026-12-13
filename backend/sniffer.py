@@ -2,7 +2,7 @@
 It parses ClientHello / ServerHello / Certificate / ServerKeyExchange and so reports the exact negotiated cipher suite,
 protocol version and key-exchange group (including hybrid ML-KEM groups) without ever connecting to the server.
 TLS 1.3 encrypts the certificate, so certificates are only visible for TLS <= 1.2 flows."""
-import argparse, io, json, sys
+import argparse, base64, binascii, io, json, os, shutil, subprocess, sys
 from collections import defaultdict
 from cryptography import x509
 from rules import make_finding
@@ -23,6 +23,35 @@ GROUPS = {0x001D: "x25519", 0x0017: "secp256r1", 0x0018: "secp384r1", 0x0019: "s
 VERSIONS = {0x0300: "SSLv3", 0x0301: "TLSv1.0", 0x0302: "TLSv1.1", 0x0303: "TLSv1.2", 0x0304: "TLSv1.3"}
 WEAK_WORDS = {"RC4": "RC4", "DES-CBC3": "3DES", "DES-CBC-": "DES", "NULL": "NULL-cipher", "EXP-": "EXPORT-cipher"}
 MAX_STREAM = 256 * 1024
+
+
+def _go_sniffer_path():
+    configured = os.environ.get("CRYPTOBOM_GO_SNIFFER")
+    return configured or shutil.which("cryptobom-go-sniffer")
+
+
+def _run_go_sniffer(args, input_data=None, timeout=30):
+    executable = _go_sniffer_path()
+    if not executable: return None
+    try:
+        process = subprocess.run([executable, *args], input=input_data, capture_output=True,
+                                 timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"could not run Go TLS sniffer: {e}") from e
+    if process.returncode:
+        detail = process.stderr.decode("utf-8", "replace").strip() or f"exit code {process.returncode}"
+        raise RuntimeError(f"Go TLS sniffer failed: {detail}")
+    try:
+        result = json.loads(process.stdout)
+        if not isinstance(result, dict) or not isinstance(result.get("flows"), list):
+            raise ValueError("unexpected capture result")
+        for flow in result["flows"]:
+            if not isinstance(flow, dict) or not isinstance(flow.get("certs", []), list):
+                raise ValueError("unexpected flow result")
+            flow["certs"] = [base64.b64decode(cert, validate=True) for cert in flow.get("certs", [])]
+        return result
+    except (ValueError, binascii.Error, TypeError) as e:
+        raise RuntimeError(f"Go TLS sniffer returned invalid JSON: {e}") from e
 
 
 def _u16(b, o): return (b[o] << 8) | b[o + 1]
@@ -188,6 +217,16 @@ def analyze_flows(ctx, flows, label=""):
 
 def analyze_pcap_bytes(ctx, path, data):
     try:
+        result = _run_go_sniffer(["pcap"], input_data=data)
+    except RuntimeError as e:
+        ctx.warnings.append(f"{path}: {e}; falling back to Scapy")
+        result = None
+    if result is not None:
+        flows = result["flows"]
+        if not flows: ctx.warnings.append(f"{path}: no TLS server handshakes found in {result.get('packets', 0)} candidate packets")
+        analyze_flows(ctx, flows, path)
+        return
+    try:
         from scapy.utils import PcapReader
         import scapy.layers.l2, scapy.layers.inet, scapy.layers.inet6      # register Ether/IP/TCP dissectors (needed for DLT 1)
     except ImportError:
@@ -212,8 +251,20 @@ def list_interfaces():
 
 
 def capture(ctx, interface=None, seconds=20, bpf="tcp", max_packets=500000):
-    from scapy.all import sniff
     seconds = max(1, min(int(seconds), 300))
+    args = ["live", "--seconds", str(seconds), "--filter", bpf, "--max-packets", str(max_packets)]
+    if interface: args.extend(["--interface", interface])
+    try:
+        result = _run_go_sniffer(args, timeout=seconds + 10)
+    except RuntimeError as e:
+        ctx.warnings.append(f"Go live capture failed; falling back to Scapy: {e}")
+        result = None
+    if result is not None:
+        flows = result["flows"]
+        if not flows: ctx.warnings.append(f"capture: no TLS handshakes seen in {seconds}s ({result.get('packets', 0)} packets). Open some HTTPS sites during the capture.")
+        analyze_flows(ctx, flows, "live")
+        return {"packets": result.get("packets", 0), "flows": len(flows), "seconds": seconds}
+    from scapy.all import sniff
     an = Analyzer()
     kw = dict(prn=an.feed, store=False, timeout=seconds, count=max_packets)
     if interface: kw["iface"] = interface

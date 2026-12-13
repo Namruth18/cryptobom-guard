@@ -93,7 +93,7 @@ flowchart LR
   subgraph API["FastAPI server (port 8765)"]
     MAIN["main.py<br/>REST endpoints"]
     SCAN["scanner_engine.py<br/>source / config / binary / archive / TLS"]
-    SNIF["sniffer.py<br/>passive TLS (pcap, live)"]
+    SNIF["sniffer.py + Go/gopacket<br/>passive TLS (pcap, live)"]
     K8S["k8s_scanner.py<br/>kubectl, read-only"]
     RULES["rules.py<br/>algorithm knowledge + scoring"]
     OWN["ownership.py"]
@@ -150,6 +150,7 @@ CryptoBOM-Guard-Web/
 │   ├── system_check.py                    "what works on this machine" diagnostics
 │   ├── gate.py                            CI gate command-line tool
 │   ├── rust-scanner/                      Rust Tree-sitter source scanner (Python, Java, Go, C/C++, Rust)
+│   ├── go-sniffer/                        Go/gopacket passive TLS fingerprinter
 │   ├── audit.py                           detection audit against a mock multi-service repo
 │   ├── audit_fixture/                     the mock repo with hidden weak ciphers and safe decoys
 │   ├── tests/                             pytest suite
@@ -176,6 +177,7 @@ CryptoBOM-Guard-Web/
 |---|---|---|
 | Python | 3.10 or newer (tested on 3.12) | backend |
 | Rust | 1.90 or newer | Tree-sitter source scanner |
+| Go | 1.23 or newer (optional locally; built into Docker) | Go TLS fingerprinter |
 | Node.js | 18 or newer (tested on 22) | frontend |
 | git | any | repository scanning, CI gate |
 | OpenSSL | 3.5 or newer (optional) | definitive hybrid post-quantum detection on live hosts |
@@ -204,6 +206,9 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 cargo build --release --locked --manifest-path rust-scanner/Cargo.toml
+# Optional: build the Go parser; otherwise Python/Scapy remains the fallback.
+go build -o go-sniffer/cryptobom-go-sniffer.exe ./go-sniffer
+$env:CRYPTOBOM_GO_SNIFFER = (Resolve-Path .\go-sniffer\cryptobom-go-sniffer.exe)
 uvicorn main:app --host 127.0.0.1 --port 8765
 ```
 
@@ -218,6 +223,9 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cargo build --release --locked --manifest-path rust-scanner/Cargo.toml
+# Optional: build the Go parser; otherwise Python/Scapy remains the fallback.
+go build -o go-sniffer/cryptobom-go-sniffer ./go-sniffer
+export CRYPTOBOM_GO_SNIFFER="$PWD/go-sniffer/cryptobom-go-sniffer"
 uvicorn main:app --host 127.0.0.1 --port 8765
 ```
 
@@ -335,7 +343,7 @@ For each host the server opens real connections to record the negotiated version
 
 ### Passive capture
 
-`sniffer.py` reassembles the TCP streams in a `.pcap`/`.pcapng` (or live capture), then parses the TLS handshake records. TLS 1.3 encrypts certificates, so certificates are only visible for TLS 1.2 and earlier flows.
+The Go/gopacket fingerprinter reads `.pcap` and `.pcapng` files and extracts ClientHello/ServerHello negotiation and visible X.509 certificate metadata; Python/Scapy remains the fallback. In Docker, live capture is built with libpcap. For a local Go build, file parsing works without libpcap; live capture uses Scapy unless you build with `-tags libpcap` and have the native libpcap/Npcap development libraries. TLS 1.3 encrypts certificates, so passive certificates are only visible for TLS 1.2 and earlier flows.
 
 ### Kubernetes
 
@@ -597,7 +605,7 @@ Drives the real UI in headless Chrome against the real backend: Simple and Advan
 
 ## 20. Known limitations
 
-- **Language coverage varies.** Rust Tree-sitter parses Python, Java, Go, C, C++ and Rust source. JavaScript, TypeScript, C#, Ruby, PHP, Kotlin, Swift and Scala use lexical matching. The packet sniffer remains Python/Scapy rather than Go/libpcap.
+- **Language coverage varies.** Rust Tree-sitter parses Python, Java, Go, C, C++ and Rust source. JavaScript, TypeScript, C#, Ruby, PHP, Kotlin, Swift and Scala use lexical matching. The Go TLS parser falls back to Python/Scapy if its binary is unavailable or fails.
 - **Live packet capture** needs Npcap or libpcap and administrator rights. It was not run for real in development; `.pcap` file analysis is fully tested.
 - **Hybrid post-quantum detection on live hosts** needs an OpenSSL 3.5+ command-line tool on the machine running the server. Otherwise it is reported as *Unknown*. Passive capture does not have this limit.
 - **Binary scanning** matches known constants, OIDs and symbol names. Obfuscated, heavily customised or hardware crypto can be missed. It does not parse the internal structure of ELF/PE files.
@@ -652,7 +660,7 @@ The project follows the *CryptoBOM-Guard* brief (post-quantum readiness and cryp
 | Per-asset owners in the CBOM | Done (rules, CODEOWNERS, default owner) |
 | Kubernetes clusters | Done through kubectl (read-only) |
 | Rust Tree-sitter source scanner | Done for Python, Java, Go, C/C++ and Rust; other listed languages use lexical matching |
-| Go/libpcap passive TLS sniffer | **Not done**: implemented in Python/Scapy |
+| Go/libpcap passive TLS sniffer | Done: Go/gopacket handles PCAP/PCAPNG and live capture when built with libpcap; Python/Scapy fallback |
 
 ---
 
@@ -681,7 +689,6 @@ The included `.gitignore` already excludes `node_modules`, `dist`, virtual envir
 
 Ideas for future work:
 
-- Go/libpcap port of the passive TLS sniffer.
 - Verification on a real GitLab server, a real cluster and live packet capture.
 - Scheduled scans and trend alerts.
 - User accounts and multi-tenant history.

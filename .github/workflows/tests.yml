@@ -16,9 +16,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go-sniffer/go.mod
+          cache-dependency-path: backend/go-sniffer/go.sum
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Rust Tree-sitter scanner
         run: cargo build --release --locked --manifest-path backend/rust-scanner/Cargo.toml
+      - name: Install libpcap build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+      - name: Test and build Go TLS fingerprinter
+        run: |
+          go test ./...
+          go test -tags libpcap ./...
+          go build -tags libpcap -o /tmp/cryptobom-go-sniffer .
+        working-directory: backend/go-sniffer
       - run: python -m pip install --upgrade pip
       - run: pip install -r backend/requirements.txt
       - name: Run backend tests

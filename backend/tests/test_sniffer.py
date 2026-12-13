@@ -1,4 +1,5 @@
-import io, os, socket, ssl, struct, sys, threading
+import io, json, os, socket, ssl, struct, sys, threading
+from types import SimpleNamespace
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from scapy.all import Ether, IP, TCP, Raw, wrpcap
 from scanner_engine import ScanCtx, scan_bytes
@@ -34,6 +35,22 @@ def pcap(streams, path):
 
 def run(data, name="cap.pcap"):
     c = ScanCtx(); scan_bytes(c, name, data); return c
+
+
+def test_go_sniffer_certificates_are_decoded_for_python_analyzer(monkeypatch):
+    monkeypatch.setenv("CRYPTOBOM_GO_SNIFFER", "cryptobom-go-sniffer-test")
+    output = {"packets": 1, "flows": [{"certs": ["AQID"]}]}
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(output).encode(), stderr=b"")
+
+    monkeypatch.setattr(sniffer.subprocess, "run", fake_run)
+    result = sniffer._run_go_sniffer(["pcap"], input_data=b"capture")
+    assert calls[0][0] == ["cryptobom-go-sniffer-test", "pcap"]
+    assert calls[0][1]["input"] == b"capture"
+    assert result["flows"][0]["certs"] == [b"\x01\x02\x03"]
 
 
 def test_hybrid_group_detected_definitively(tmp_path):
