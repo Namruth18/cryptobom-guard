@@ -1,11 +1,15 @@
 """Multi-layer scanner: source ASTs, configs, certificates, compiled binaries,
 archives / Docker images and live TLS endpoints."""
 import ast, fnmatch, concurrent.futures as cf, datetime as dt, importlib, io, ipaddress, json, os, re, shutil
-import socket, ssl, subprocess, tarfile, tempfile, warnings, zipfile
+import socket, ssl, struct, subprocess, tarfile, tempfile, warnings, zipfile
 import threading
+import pefile
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed25519, ed448, rsa, x25519, dh
+from elftools.common.exceptions import ELFError
+from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import SymbolTableSection
 from rules import (algos_from_identifier, string_algos, find_key_size, find_aes_size, make_finding, dedupe)
 
 MAX_FILE = int(os.environ.get("CRYPTOBOM_MAX_FILE_MB", "128")) * 1024 * 1024
@@ -420,6 +424,83 @@ def _fmt(data):
     return "binary"
 
 
+def _add_table_symbol(add, symbol, offset, table):
+    if isinstance(symbol, bytes):
+        symbol = symbol.decode("ascii", "replace")
+    if not symbol:
+        return
+    for algo in algos_from_identifier(symbol):
+        add(algo, None, "symbol-table", f"{table}: {symbol}", offset)
+
+
+def _scan_elf_symbols(ctx, data, add):
+    try:
+        elf = ELFFile(io.BytesIO(data))
+        for section in elf.iter_sections():
+            if not isinstance(section, SymbolTableSection):
+                continue
+            entry_size = int(section["sh_entsize"])
+            if entry_size <= 0:
+                continue
+            base = int(section["sh_offset"])
+            for index, symbol in enumerate(section.iter_symbols()):
+                _add_table_symbol(add, symbol.name, base + index * entry_size, section.name)
+    except (ELFError, ValueError, IndexError, struct.error) as exc:
+        ctx.warnings.append(f"ELF symbol-table parsing failed: {exc}")
+
+
+def _scan_pe_coff_symbols(data, pe, add):
+    table_offset = int(pe.FILE_HEADER.PointerToSymbolTable)
+    symbol_count = int(pe.FILE_HEADER.NumberOfSymbols)
+    table_end = table_offset + symbol_count * 18
+    if not table_offset or not symbol_count or table_end + 4 > len(data):
+        return
+    string_table_size = struct.unpack_from("<I", data, table_end)[0]
+    string_table_end = table_end + string_table_size
+    if string_table_size < 4 or string_table_end > len(data):
+        return
+    offset = table_offset
+    for _ in range(symbol_count):
+        if offset + 18 > table_end:
+            break
+        record = data[offset:offset + 18]
+        name_field = record[:8]
+        if name_field[:4] == b"\0\0\0\0":
+            name_offset = struct.unpack_from("<I", name_field, 4)[0]
+            name_start = table_end + name_offset
+            if 4 <= name_offset < string_table_size and name_start < string_table_end:
+                name_end = data.find(b"\0", name_start, string_table_end)
+                if name_end >= 0:
+                    name = data[name_start:name_end]
+                else:
+                    name = b""
+            else:
+                name = b""
+        else:
+            name = name_field.split(b"\0", 1)[0]
+        _add_table_symbol(add, name, offset, "PE COFF")
+        aux_count = record[17]
+        offset += (1 + aux_count) * 18
+
+
+def _scan_pe_symbols(ctx, data, add):
+    try:
+        pe = pefile.PE(data=data, fast_load=False)
+        for descriptor in getattr(pe, "DIRECTORY_ENTRY_IMPORT", ()):
+            for entry in descriptor.imports:
+                if entry.name:
+                    offset = getattr(entry, "name_offset", getattr(entry, "thunk_offset", 0))
+                    _add_table_symbol(add, entry.name, int(offset), "PE import")
+        exports = getattr(pe, "DIRECTORY_ENTRY_EXPORT", None)
+        if exports:
+            for entry in exports.symbols:
+                if entry.name:
+                    _add_table_symbol(add, entry.name, int(getattr(entry, "name_offset", 0)), "PE export")
+        _scan_pe_coff_symbols(data, pe, add)
+    except (pefile.PEFormatError, ValueError, IndexError, struct.error) as exc:
+        ctx.warnings.append(f"PE symbol-table parsing failed: {exc}")
+
+
 def _scan_binary(ctx, path, data):
     fmt = _fmt(data)
     seen = {}
@@ -443,6 +524,10 @@ def _scan_binary(ctx, path, data):
     for m in SYM_RE.finditer(data):
         sym = m.group(0).decode("ascii", "replace")
         for a in algos_from_identifier(sym): add(a, None, "symbol", sym, m.start())
+    if fmt == "ELF":
+        _scan_elf_symbols(ctx, data, add)
+    elif fmt == "PE":
+        _scan_pe_symbols(ctx, data, add)
     if fmt == "Java class" or path.lower().endswith(".class"):
         for m in PRINT_RE.finditer(data):
             for a in string_algos(m.group(0).decode("ascii")): add(a, None, "class-constant", m.group(0).decode(), m.start())

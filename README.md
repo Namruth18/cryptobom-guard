@@ -54,7 +54,7 @@ CryptoBOM-Guard answers that question automatically and tells you what to replac
 |---|---|
 | **Source scanner** | A Rust Tree-sitter engine parses Python, Java, Go, C, C++, and Rust. JavaScript, TypeScript, C#, Ruby, PHP, Kotlin, Swift, and Scala use lexical matching. Reads algorithm names, library calls, key sizes and line numbers; comments are ignored in parsed languages. |
 | **Config and key scanner** | nginx, Apache, Dockerfiles and similar (`.conf .cnf .cfg .ini .properties .yml .yaml .toml .sh .env .tf`), PEM and DER certificates, committed private keys, dependency manifests (`requirements.txt`, `go.mod`, `pom.xml`, `package.json` and more). |
-| **Binary scanner** | Known constants (AES S-box, SHA-1/256/512, MD5, DES, Blowfish tables), DER-encoded OIDs, OpenSSL and library symbol names, Java `.class` constants, embedded OpenSSL versions (flags end-of-life builds). Opens `.zip .jar .war .whl .tar .tgz` and Docker image tars (nested layers). |
+| **Binary scanner** | Known constants (AES S-box, SHA-1/256/512, MD5, DES, Blowfish tables), DER-encoded OIDs, embedded OpenSSL and library symbol names, native ELF symbol tables and PE imports/exports/COFF symbols, Java `.class` constants, and embedded OpenSSL versions (flags end-of-life builds). Opens `.zip .jar .war .whl .tar .tgz` and Docker image tars (nested layers). |
 | **Live TLS scanner** | Real handshakes: negotiated version, cipher and key-exchange group, certificate chain, trust status, plus probes for legacy protocol versions (TLS 1.0/1.1) and weak ciphers (RC4, 3DES, DES, EXPORT, NULL). Detects hybrid post-quantum key exchange when OpenSSL 3.5+ is installed. |
 | **Passive TLS fingerprinter** | Reads `.pcap` / `.pcapng` files or live traffic and parses ClientHello, ServerHello, Certificate and ServerKeyExchange. Reports the exact cipher suite, version and key-exchange group, including hybrid groups such as `X25519MLKEM768`, without connecting to the server. |
 | **Kubernetes scanner** | Read-only, through your `kubectl`: Ingress TLS annotations, TLS ConfigMaps, TLS Secrets (the certificate only; private keys are never read), pod image inventory, optional live handshakes to Ingress hosts and optional deep image scans. |
@@ -331,7 +331,7 @@ Config files are checked for legacy protocols (`ssl_protocols TLSv1 TLSv1.1`), w
 
 ### Compiled programs and archives
 
-Binaries are scanned for known algorithm constants, DER-encoded OIDs and library symbols. Archives (`.zip .jar .war .whl .tar .tgz`) and Docker image tars are opened recursively (up to 3 levels), including each image layer. Paths look like `image.tar!/layer.tar!/app/old.py`.
+Binaries are scanned for known algorithm constants, DER-encoded OIDs, and embedded library symbols. ELF `.symtab` / `.dynsym` entries and PE import, export, and COFF symbol tables are parsed directly. Archives (`.zip .jar .war .whl .tar .tgz`) and Docker image tars are opened recursively (up to 3 levels), including each image layer. Paths look like `image.tar!/layer.tar!/app/old.py`.
 
 ### Third-party code and noise control
 

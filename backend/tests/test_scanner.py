@@ -107,16 +107,82 @@ def test_binary_signatures():
     assert any("OpenSSL 1.0.2" in f["algorithm"] and f["severity"] == "HIGH" for f in fs)
 
 
+def _elf_with_crypto_symbols():
+    import struct
+    strings = b"\0EVP_des_ede3_cbc\0RSA_generate_key_ex\0"
+    names = {name.decode(): strings.index(name) for name in (b"EVP_des_ede3_cbc", b"RSA_generate_key_ex")}
+    symbols = b"\0" * 24 + b"".join(
+        struct.pack("<IBBHQQ", names[name], 0x12, 0, 1, 0x1000 + i, 16)
+        for i, name in enumerate(("EVP_des_ede3_cbc", "RSA_generate_key_ex"))
+    )
+    strtab_offset = 64
+    symtab_offset = strtab_offset + len(strings)
+    section_offset = symtab_offset + len(symbols)
+    ident = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+    header = struct.pack("<16sHHIQQQIHHHHHH", ident, 3, 62, 1, 0, 0, section_offset, 0, 64, 0, 0, 64, 3, 0)
+    section_headers = b"\0" * 64
+    section_headers += struct.pack("<IIQQQQIIQQ", 0, 3, 0, 0, strtab_offset, len(strings), 0, 0, 1, 0)
+    section_headers += struct.pack("<IIQQQQIIQQ", 0, 2, 0, 0, symtab_offset, len(symbols), 1, 1, 8, 24)
+    return header + strings + symbols + section_headers
+
+
+def _pe_with_crypto_symbols():
+    import struct
+    image = bytearray(0x400)
+    image[:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 0x80)
+    image[0x80:0x84] = b"PE\0\0"
+    coff_offset = 0x84
+    optional_size = 224
+    struct.pack_into("<HHIIIHH", image, coff_offset, 0x14C, 1, 0, 0, 0, optional_size, 0x0102)
+    optional_offset = coff_offset + 20
+    struct.pack_into("<H", image, optional_offset, 0x10B)
+    struct.pack_into("<I", image, optional_offset + 92, 16)
+    struct.pack_into("<II", image, optional_offset + 96 + 8, 0x1000, 40)
+    section_offset = optional_offset + optional_size
+    image[section_offset:section_offset + 8] = b".rdata\0\0"
+    struct.pack_into("<IIII", image, section_offset + 8, 0x200, 0x1000, 0x200, 0x200)
+    struct.pack_into("<I", image, section_offset + 36, 0x40000040)
+    struct.pack_into("<IIIII", image, 0x200, 0x1040, 0, 0, 0x1030, 0x1060)
+    dll_name = b"libcrypto.dll\0"
+    image[0x230:0x230 + len(dll_name)] = dll_name
+    struct.pack_into("<II", image, 0x240, 0x1070, 0)
+    struct.pack_into("<H", image, 0x270, 0)
+    import_name = b"EVP_des_ede3_cbc\0"
+    image[0x272:0x272 + len(import_name)] = import_name
+
+    coff_table_offset = len(image)
+    struct.pack_into("<II", image, coff_offset + 8, coff_table_offset, 1)
+    coff_name = b"\0" * 4 + struct.pack("<I", 4)
+    image.extend(coff_name + struct.pack("<IhHBB", 0, 1, 0x20, 2, 0))
+    coff_string = b"RSA_generate_key_ex\0"
+    image.extend(struct.pack("<I", len(coff_string) + 4) + coff_string)
+    return bytes(image)
+
+
+def test_native_binary_symbol_tables():
+    fs, _ = scan("crypto.so", _elf_with_crypto_symbols())
+    assert {"3DES", "RSA"} <= algos(fs)
+    assert any(f["meta"].get("signature") == "symbol-table" and f["meta"]["format"] == "ELF" for f in fs)
+
+    fs, _ = scan("crypto.dll", _pe_with_crypto_symbols())
+    assert {"3DES", "RSA"} <= algos(fs)
+    assert any(f["meta"].get("signature") == "symbol-table" and f["meta"]["format"] == "PE" for f in fs)
+
+
 def test_archives_and_docker():
     inner = io.BytesIO()
     with tarfile.open(fileobj=inner, mode="w") as t:
-        d = b'hashlib.md5(b"x")'; ti = tarfile.TarInfo("app/x.py"); ti.size = len(d); t.addfile(ti, io.BytesIO(d))
+        for name, data in (("app/x.py", b'hashlib.md5(b"x")'), ("app/crypto.so", _elf_with_crypto_symbols())):
+            ti = tarfile.TarInfo(name); ti.size = len(data); t.addfile(ti, io.BytesIO(data))
     outer = io.BytesIO()
     with tarfile.open(fileobj=outer, mode="w") as t:
         for n, d in (("abc/layer.tar", inner.getvalue()), ("manifest.json", b'[{"Layers":["abc/layer.tar"]}]')):
             ti = tarfile.TarInfo(n); ti.size = len(d); t.addfile(ti, io.BytesIO(d))
     fs, _ = scan("image.tar", outer.getvalue())
     assert any(f["algorithm"] == "MD5" and f["location"] == "image.tar!/abc/layer.tar!/app/x.py" for f in fs)
+    assert any(f["algorithm"] == "3DES" and f["meta"].get("signature") == "symbol-table"
+               and f["location"] == "image.tar!/abc/layer.tar!/app/crypto.so" for f in fs)
     z = io.BytesIO()
     with zipfile.ZipFile(z, "w") as zf: zf.writestr("src/a.py", "import hashlib\nhashlib.sha1(b'')")
     fs, _ = scan("src.zip", z.getvalue())
