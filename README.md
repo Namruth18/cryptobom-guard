@@ -394,7 +394,7 @@ The generated document follows **CycloneDX 1.6** and is validated by the `Check 
 | `protocol` | TLS version and negotiated cipher suite, supported versions, key-exchange group, hybrid status |
 | `library` | detected crypto libraries and embedded OpenSSL versions |
 
-Custom properties use the `cryptobom:` prefix: `severity`, `quantum-status`, `hndl-exposure`, `pqc-target`, `owners`, and the overall `quantum-readiness-score`. The scan's default owner is stored as the supplier of the described component.
+Static findings, active TLS scans and passive network captures are represented as algorithm, TLS protocol or library components. Finding severity, quantum status, remediation target, rationale and source evidence are retained on the corresponding component; every occurrence includes its layer and location, plus line or binary offset when available. Custom properties use the `cryptobom:` prefix, including `severity`, `quantum-status`, `hndl-exposure`, `pqc-target`, `owners` and the overall `quantum-readiness-score`. The scan's default owner is stored as the supplier of the described component.
 
 ---
 
@@ -650,7 +650,7 @@ The project follows the *CryptoBOM-Guard* brief (post-quantum readiness and cryp
 | Compiled binaries and container image layers | Done (constants, OIDs, symbols; Docker tars with nested layers) |
 | Passive TLS fingerprinter | Done for `.pcap` files and live capture; live capture needs Npcap/libpcap and admin rights |
 | Cipher suites, key lengths, certificate chains | Done (active handshakes and passive parsing) |
-| CBOM generator in CycloneDX format | Done (CycloneDX 1.6, strict schema validation) |
+| CycloneDX CBOM Engine: normalize all static and network findings into the official CycloneDX CBOM JSON schema | Done (CycloneDX 1.6, strict validation, complete occurrence evidence) |
 | Crypto-agility dashboard (React and D3) | Done |
 | Tier-0 mapping and remediation progress tracking | Done (Tier-0 patterns, History tab) |
 | Quantum risk scoring and HNDL exposure | Done (readiness score, Mosca inequality) |

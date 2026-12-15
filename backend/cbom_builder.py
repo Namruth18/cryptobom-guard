@@ -25,29 +25,85 @@ def _algo_component(f):
             "evidence": {"occurrences": []}, "properties": []}
 
 
+def _finding_occurrence(f):
+    owner = f.get("owner", "unassigned")
+    context = f"[{f['layer']}] {f.get('evidence', '')} | algorithm: {f['algorithm']} | owner: {owner}"
+    occurrence = {"location": f["location"], "additionalContext": context[:500]}
+    if f.get("line"):
+        occurrence["line"] = f["line"]
+    offset = f.get("meta", {}).get("offset")
+    if offset is not None:
+        occurrence["offset"] = offset
+    return occurrence
+
+
+def _merge_finding_properties(component, finding):
+    props = {p["name"]: p["value"] for p in component.get("properties", [])}
+    severity_rank = {severity: index for index, severity in enumerate(SEVERITIES)}
+    severity = finding.get("severity", "MEDIUM")
+    if props.get("cryptobom:severity") in severity_rank:
+        severity = min((props["cryptobom:severity"], severity), key=severity_rank.get)
+    props.update({
+        "cryptobom:severity": severity,
+        "cryptobom:quantum-status": finding.get("quantum_status") or "unknown",
+        "cryptobom:hndl-exposure": str(bool(finding.get("hndl"))).lower(),
+        "cryptobom:pqc-target": finding.get("pqc_target") or "none required",
+    })
+    algorithms = set(filter(None, props.get("cryptobom:detected-algorithms", "").split(", ")))
+    algorithms.add(finding["algorithm"])
+    props["cryptobom:detected-algorithms"] = ", ".join(sorted(algorithms))
+    if finding.get("rationale"):
+        props["cryptobom:rationale"] = finding["rationale"][:500]
+    component["properties"] = [{"name": name, "value": value} for name, value in props.items()]
+
+
+def _protocol_version(name):
+    if name.startswith("TLSv"):
+        return name[4:]
+    return name
+
+
+def _is_protocol_finding(finding):
+    return finding["algorithm"].startswith(("TLSv", "SSLv"))
+
+
 def build_cbom(result, target_name="scan-target", owner=None):
-    comps, deps, algo_index = [], [], {}
+    comps, algo_index, protocol_index = [], {}, {}
     for f in result["findings"]:
         name = f["algorithm"]
-        if name.startswith(("TLSv", "SSLv")) or f["base_algorithm"] == "OpenSSL": continue
-        c = algo_index.get(name)
-        if c is None:
-            c = algo_index[name] = _algo_component(f)
-            c["properties"] = [{"name": "cryptobom:severity", "value": f["severity"]},
-                               {"name": "cryptobom:quantum-status", "value": f["quantum_status"]},
-                               {"name": "cryptobom:hndl-exposure", "value": str(f["hndl"]).lower()},
-                               {"name": "cryptobom:pqc-target", "value": f["pqc_target"] or "none required"}]
-            comps.append(c)
-        occ = c["evidence"]["occurrences"]
-        owners = c.setdefault("_owners", set()); owners.add(f.get("owner", "unassigned"))
-        if len(occ) < 200:
-            o = {"location": f["location"], "additionalContext": f"[{f['layer']}] {f['evidence']}"[:240] + f" | owner: {f.get('owner', 'unassigned')}"}
-            if f["line"]: o["line"] = f["line"]
-            if f["meta"].get("offset") is not None: o["offset"] = f["meta"]["offset"]
-            occ.append(o)
+        if _is_protocol_finding(f):
+            version = _protocol_version(name)
+            key = (f["location"], version)
+            c = protocol_index.get(key)
+            if c is None:
+                c = {"type": "cryptographic-asset", "bom-ref": f"crypto/protocol/{_slug(f['location'])}-{_h(*key)}",
+                     "name": f"{name} @ {f['location']}",
+                     "cryptoProperties": {"assetType": "protocol", "protocolProperties": {"type": "tls", "version": version}},
+                     "evidence": {"occurrences": []}, "properties": []}
+                protocol_index[key] = c
+                comps.append(c)
+        elif f.get("base_algorithm") == "OpenSSL":
+            match = re.search(r"OpenSSL\s+([^\s(]+)", name, re.I)
+            version = match.group(1) if match else None
+            ref = f"lib/openssl-{_slug(version)}" if version else f"lib/openssl-{_h(f['location'])}"
+            c = next((item for item in comps if item["bom-ref"] == ref), None)
+            if c is None:
+                c = {"type": "library", "bom-ref": ref, "name": "OpenSSL",
+                     **({"version": version} if version else {}), "evidence": {"occurrences": []}, "properties": []}
+                comps.append(c)
+        else:
+            c = algo_index.get(name)
+            if c is None:
+                c = algo_index[name] = _algo_component(f)
+                comps.append(c)
+            owners = c.setdefault("_owners", set())
+            owners.add(f.get("owner", "unassigned"))
+        _merge_finding_properties(c, f)
+        occ = c.setdefault("evidence", {"occurrences": []})["occurrences"]
+        occ.append(_finding_occurrence(f))
     for c in comps:
-        c["properties"].append({"name": "cryptobom:owners", "value": ", ".join(sorted(c.pop("_owners", {"unassigned"})))[:500]})
-        if not c["evidence"]["occurrences"]: del c["evidence"]
+        if "_owners" in c:
+            c["properties"].append({"name": "cryptobom:owners", "value": ", ".join(sorted(c.pop("_owners")))[:500]})
     # certificates + their key material
     for cert in result["certificates"]:
         cid = _h(cert["location"], cert["serial"], cert["subject"])
@@ -71,20 +127,40 @@ def build_cbom(result, target_name="scan-target", owner=None):
                       "properties": [{"name": "cryptobom:owners", "value": cert.get("owner", "unassigned")},
                                      {"name": "cryptobom:expired", "value": str(cert["expired"]).lower()},
                                      {"name": "cryptobom:days-left", "value": str(cert["days_left"])}]})
-    # TLS protocol assets
+    # TLS protocol observations enrich protocol findings and are also retained when no finding exists.
     for t in result["tls"]:
         if not t.get("reachable"): continue
         vers = [v for v, ok in t["versions"].items() if ok]
         neg = t["negotiated"]
-        proto = {"type": "tls", "version": neg["version"].replace("TLSv", "")}
-        proto["cipherSuites"] = [{"name": neg["cipher"], "algorithms": [f"crypto/algorithm/{_slug(c['algorithm'])}"
-                                  for c in result["findings"] if c["location"] == t["location"] and c["layer"] == "tls" and c["algorithm"] in algo_index][:6]}]
-        comps.append({"type": "cryptographic-asset", "bom-ref": f"crypto/protocol/{_slug(t['location'])}-{_h(t['negotiated']['version'], t['negotiated']['cipher'], t.get('group'))}", "name": f"TLS @ {t['location']}",
-                      "cryptoProperties": {"assetType": "protocol", "protocolProperties": proto},
-                      "evidence": {"occurrences": [{"location": t["location"]}]},
-                      "properties": [{"name": "cryptobom:supported-versions", "value": ",".join(vers)},
-                                     {"name": "cryptobom:key-exchange-group", "value": t.get("group") or "unknown"},
-                                     {"name": "cryptobom:pq-hybrid", "value": str(t.get("pq_hybrid")).lower() if t.get("pq_hybrid") is not None else "unknown"}]})
+        version = _protocol_version(neg["version"])
+        key = (t["location"], version)
+        c = protocol_index.get(key)
+        if c is None:
+            c = {"type": "cryptographic-asset", "bom-ref": f"crypto/protocol/{_slug(t['location'])}-{_h(*key)}",
+                 "name": f"TLS @ {t['location']}",
+                 "cryptoProperties": {"assetType": "protocol", "protocolProperties": {"type": "tls", "version": version}},
+                 "evidence": {"occurrences": []}, "properties": []}
+            protocol_index[key] = c
+            comps.append(c)
+        proto = c["cryptoProperties"]["protocolProperties"]
+        algorithms = [f"crypto/algorithm/{_slug(f['algorithm'])}" for f in result["findings"]
+                      if f["location"] == t["location"] and f["layer"] == "tls" and f["algorithm"] in algo_index]
+        cipher = {"name": neg["cipher"], "algorithms": algorithms[:6]}
+        suites = proto.setdefault("cipherSuites", [])
+        if not any(item["name"] == cipher["name"] for item in suites):
+            suites.append(cipher)
+        for prop, value in (
+            ("cryptobom:supported-versions", ",".join(vers)),
+            ("cryptobom:key-exchange-group", t.get("group") or "unknown"),
+            ("cryptobom:pq-hybrid", str(t.get("pq_hybrid")).lower() if t.get("pq_hybrid") is not None else "unknown"),
+        ):
+            existing = next((p for p in c["properties"] if p["name"] == prop), None)
+            if existing is None:
+                c["properties"].append({"name": prop, "value": value})
+            elif existing["value"] != value and prop == "cryptobom:supported-versions":
+                existing["value"] = ",".join(sorted(set(existing["value"].split(",")) | set(vers)))
+        if not c["evidence"]["occurrences"]:
+            c["evidence"]["occurrences"].append({"location": t["location"]})
     for lib in result["libraries"]:
         comps.append({"type": "library", "bom-ref": f"lib/{_slug(lib['name'])}-{_h(lib['manifest'], lib.get('version'))}",
                       "name": lib["name"], **({"version": lib["version"]} if lib.get("version") else {}),
