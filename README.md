@@ -7,7 +7,7 @@ live; https://cryptobom-guard-1.onrender.com
 
 ![Results with the readiness seal](docs/screenshots/results-seal.png)
 
---
+---
 
 ## Table of contents
 
